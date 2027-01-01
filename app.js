@@ -218,7 +218,7 @@
     </section>
 
     <section id="verify">
-      <div class="sec-head"><div><h2>확률 검증</h2><span class="muted">상단 BTC 상승 확률(7일·4주·12주)이 실제로 맞았는지 · 2주마다 점검</span></div></div>
+      <div class="sec-head"><div><h2>확률 검증</h2><span class="muted">상단 BTC 상승 확률과 가격 범위가 실제로 맞았는지 · 2주마다 점검</span></div></div>
       <div id="verifyBox"></div>
     </section>
 
@@ -299,7 +299,14 @@
         <div class="bar" aria-hidden="true"><i style="width:${up}%;background:var(--good)"></i><i style="width:${dn}%;background:var(--crit)"></i></div>`;
     }).join("");
     if (!rows) return;
-    $("#btcOdds").innerHTML = `<div class="muted" style="font-size:12px">BTC 상승 확률 · 전체 방식 평균</div>${rows}
+    const cov = data.range_cover || 80;
+    const kf = (v) => "$" + (v / 1000).toFixed(1) + "k";
+    const rr = Object.keys(H).map((h) => {
+      const r = (cur.rng || {})[h];
+      return r ? `<div class="row num"><span class="muted" style="min-width:30px">${esc(H[h])}</span><span>${kf(r.lo)} ~ ${kf(r.hi)}</span><span class="muted" style="font-size:12px">${fmtPct((r.lo / cur.btc - 1) * 100, 0)} / ${fmtPct((r.hi / cur.btc - 1) * 100, 0)}</span></div>` : "";
+    }).join("");
+    const rangeBlock = rr ? `<div class="muted" style="font-size:12px;margin-top:6px;border-top:1px dashed var(--border);padding-top:6px">${cov}% 가격 범위 · 기준일 ${md(cur.date)} ${fmtUsd(cur.btc)}</div>${rr}` : "";
+    $("#btcOdds").innerHTML = `<div class="muted" style="font-size:12px">BTC 상승 확률 · 전체 방식 평균</div>${rows}${rangeBlock}
       <div class="muted" style="font-size:12px">기본선 = 과거 전체 상승 비율만 쓴 예측. +면 지표가 도움, −면 방해 · <a href="#verify">검증 보기</a></div>`;
   }
 
@@ -354,6 +361,18 @@
     const liveDone = log.filter((e) => byDate[e.week] && byDate[e.week].next_ret != null && e.p_up !== 50);
     const liveHit = liveDone.length ? (liveDone.filter((e) => (e.p_up > 50) === (byDate[e.week].next_ret > 0)).length / liveDone.length) * 100 : null;
 
+    const RS = data.range_scores || {};
+    const covT = data.range_cover || 80;
+    const rsRows = hk.filter((h) => RS[h] && RS[h].all).map((h) => {
+      const a = RS[h].all, y = RS[h].y1 || {};
+      const c = (v) => (v == null ? "" : Math.abs(v - covT) <= 5 ? "pos" : "neg");
+      return `<tr><td class="l">${esc(H[h])} 뒤</td><td class="num ${c(a.in)}">${a.in}%</td><td class="num">${a.below}%</td><td class="num">${a.above}%</td><td class="num ${c(y.in)}">${y.in ?? "—"}%</td><td class="num">${RS[h].avg_width}%</td><td class="num muted">${a.n}주</td></tr>`;
+    }).join("");
+    const rangeCard = rsRows ? `<div class="card tscroll" style="margin-top:12px">
+        <div class="kpi"><div class="lab">가격 범위 적중률 (목표 ${covT}%: 실제 가격이 범위 안에 든 비율)</div></div>
+        <table style="margin-top:8px"><thead><tr><th class="l">기간</th><th>범위 안 (전체)</th><th>아래로 벗어남</th><th>위로 벗어남</th><th>범위 안 (최근 1년)</th><th>평균 폭</th><th>표본</th></tr></thead><tbody>${rsRows}</tbody></table>
+        <p class="muted" style="margin:10px 0 0">과거 수익률을 그때의 변동성으로 나눠 표준화한 뒤, 지금 변동성을 곱해 만든 범위입니다. 먼 기간일수록 변동성이 평균으로 돌아가는 점을 반영했고, 그 주에 결과가 확정된 과거만 썼습니다. '아래로 벗어남'은 범위 하단보다 더 빠진 비율, 즉 꼬리 위험입니다.</p>
+      </div>` : "";
     box.innerHTML = `
       <div class="grid">
         <div class="card tscroll">
@@ -368,6 +387,7 @@
             <table style="margin-top:8px"><thead><tr><th class="l">예측 상승확률</th><th>주 수</th><th>실제 상승</th></tr></thead><tbody>${buckets}</tbody></table></div>
         </div>
       </div>
+      ${rangeCard}
       <div class="card tscroll" style="margin-top:12px">
         <div class="kpi"><div class="lab">실시간 기록 (매주 처음 낸 확률을 고정 저장, 사후 수정 없음)${liveHit != null ? ` · 적중률 ${liveHit.toFixed(0)}% (${liveDone.length}주)` : ""}</div></div>
         ${logRows ? `<table style="margin-top:8px"><thead><tr><th class="l">기준일</th><th>7일 예측</th><th class="l">방식</th><th>실제 7일</th><th class="l">결과</th><th>4주 예측</th><th>12주 예측</th></tr></thead><tbody>${logRows}</tbody></table>` : `<p class="muted" style="margin:8px 0 0">이번 주부터 기록을 시작합니다.</p>`}

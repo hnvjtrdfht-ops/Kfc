@@ -620,6 +620,80 @@ def predict_walk_forward(weeks):
                 w["next_ret"] = w["fwd"]["1"]
 
 
+# ---------- BTC 가격 범위 (워크포워드) ----------
+RANGE_COVER = 80      # 목표 적중률(%): 실제 가격이 범위 안에 들어올 비율
+RANGE_MIN_N = 40      # 표준화 수익률 표본이 이보다 적으면 범위를 내지 않음
+RANGE_TAU = 6         # 변동성은 평균으로 돌아가므로, 먼 기간일수록 '지금 변동성' 비중을 exp(-h/6)로 줄이고 2년 중앙값과 섞음
+
+
+def _quantile(xs, q):
+    xs = sorted(xs)
+    k = (len(xs) - 1) * q
+    lo, hi = int(k), min(int(k) + 1, len(xs) - 1)
+    return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
+
+
+def predict_ranges(weeks):
+    """h주 뒤 BTC 가격의 80% 범위. 과거 h주 로그수익률을 '그때의 변동성'으로 나눠 표준화하고,
+    그 분포의 10%·90% 지점에 '지금의 변동성'을 곱해 범위를 만든다 (변동성 군집 반영, 두꺼운 꼬리 유지).
+    그 주에 결과가 확정된 과거(j + h <= i)만 사용."""
+    import math
+    lo_q, hi_q = (100 - RANGE_COVER) / 200, 1 - (100 - RANGE_COVER) / 200
+    n = len(weeks)
+    longrun = []
+    for i in range(n):
+        past = [weeks[k]["vol"] for k in range(max(0, i - 104), i + 1) if weeks[k].get("vol")]
+        longrun.append(_quantile(past, 0.5) if len(past) >= 26 else None)
+    for w in weeks:
+        w["rng"] = {}
+    for h in HORIZONS:
+        hk = str(h)
+        scale = math.sqrt(7 * h / 365)
+        a_now = math.exp(-h / RANGE_TAU)
+
+        def vol_eff(i):
+            v, lr = weeks[i].get("vol"), longrun[i]
+            if not v:
+                return None
+            return v if lr is None else math.sqrt(a_now * v * v + (1 - a_now) * lr * lr)
+
+        z = [None] * n
+        for j in range(n):
+            a, b, v = weeks[j].get("btc"), weeks[j + h].get("btc") if j + h < n else None, vol_eff(j)
+            if a and b and v:
+                z[j] = math.log(b / a) / (v / 100 * scale)
+        for i, w in enumerate(weeks):
+            past = [z[j] for j in range(0, i - h + 1) if z[j] is not None]
+            if len(past) < RANGE_MIN_N or not w.get("btc") or not vol_eff(i):
+                w["rng"][hk] = None
+                continue
+            sd = vol_eff(i) / 100 * scale
+            lo = w["btc"] * math.exp(_quantile(past, lo_q) * sd)
+            hi = w["btc"] * math.exp(_quantile(past, hi_q) * sd)
+            actual = weeks[i + h]["btc"] if i + h < n and weeks[i + h].get("btc") else None
+            res = None if actual is None else ("in" if lo <= actual <= hi else ("below" if actual < lo else "above"))
+            w["rng"][hk] = {"lo": round(lo), "hi": round(hi), "res": res}
+
+
+def score_ranges(weeks):
+    out = {}
+    for h in HORIZONS:
+        hk = str(h)
+        done = [w["rng"][hk] for w in weeks if w["rng"].get(hk) and w["rng"][hk]["res"]]
+        def summ(rs):
+            if not rs:
+                return None
+            k = len(rs)
+            return {"n": k,
+                    "in": round(100 * sum(r["res"] == "in" for r in rs) / k, 1),
+                    "below": round(100 * sum(r["res"] == "below" for r in rs) / k, 1),
+                    "above": round(100 * sum(r["res"] == "above" for r in rs) / k, 1)}
+        widths = [100 * (w["rng"][hk]["hi"] / w["rng"][hk]["lo"] - 1) for w in weeks if w["rng"].get(hk)]
+        out[hk] = {"all": summ(done), "y1": summ(done[-52:]),
+                   "avg_width": round(sum(widths) / len(widths), 1) if widths else None}
+    return out
+
+
 def score_models(weeks):
     """기간별·방식별 성적. bss = 전체 평균(기본선) 대비 Brier 개선율(%), 양수면 기본선보다 나음."""
     out = {}
@@ -752,6 +826,8 @@ def main():
 
     predict_walk_forward(weeks)
     scores_h = score_models(weeks)
+    predict_ranges(weeks)
+    range_scores = score_ranges(weeks)
     model_scores = scores_h["1"]
 
     for w in weeks:
@@ -790,6 +866,8 @@ def main():
         "models": MODELS,
         "model_scores": model_scores,
         "model_scores_h": scores_h,
+        "range_scores": range_scores,
+        "range_cover": RANGE_COVER,
         "horizons": {str(k): v for k, v in HORIZONS.items()},
         "rrp_daily": rrp_daily,
         "btc_daily": btc_daily_recent,
@@ -807,6 +885,7 @@ def main():
             "week": last["date"], "scenario": last["scenario"], "p_up": last["p_up"],
             "model": last["p_model"], "n": last["p_n"], "preds": last["preds"], "btc_at": last["btc"],
             "p4": last["fc"]["4"]["p"], "p12": last["fc"]["12"]["p"],
+            "rng": {h: (None if not r else [r["lo"], r["hi"]]) for h, r in last["rng"].items()},
             "logged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         })
         with open(PRED_LOG, "w", encoding="utf-8") as f:
